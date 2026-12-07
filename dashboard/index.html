@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resilient Telemetry Node</title>
+<style>
+  :root{--bg:#0b0f17;--card:#141b27;--line:#243044;--text:#e6edf7;--muted:#8a97ad;
+        --ok:#35d07f;--bad:#ff5d67;--warn:#ffb547;--accent:#4ea1ff}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding:16px}
+  main{max-width:1100px;margin:auto;display:grid;gap:14px}
+  header{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+  h1{font-size:20px} h2{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
+  .muted{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+  .pill,.badge{display:inline-block;padding:5px 12px;border-radius:99px;font-weight:700;font-size:12px;border:1px solid currentColor}
+  .ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:var(--warn)} .accent{color:var(--accent)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+  .two{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+  .four{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+  .big{font-size:64px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
+  .mid{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+  .bar{position:relative;height:14px;background:#0a0e15;border-radius:99px;margin:14px 0 4px;overflow:hidden}
+  .fill{height:100%;width:0;background:var(--ok);transition:width .15s,background .15s}
+  .mark{position:absolute;top:0;bottom:0;width:2px;background:var(--warn)}
+  .scale{position:relative;height:16px;font-size:11px;color:var(--muted)}
+  .scale span{position:absolute;transform:translateX(-50%)}
+  button{background:var(--accent);color:#06101f;border:0;border-radius:8px;padding:9px 14px;font-weight:700;cursor:pointer}
+  .scroll{overflow-x:auto}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
+  th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-size:11px;text-transform:uppercase}
+  tr.flushed{background:rgba(255,181,71,.14)}
+  tr.demo td:first-child{border-left:3px solid var(--accent)}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Resilient Telemetry Node</h1>
+      <div class="muted">wss://broker.hivemq.com:8884/mqtt &middot; adwaithworks/esp32/task04/telemetry</div>
+    </div>
+    <div>
+      <span id="status" class="pill bad">DISCONNECTED</span>
+      <button id="demo" type="button">Simulate / Demo Packet</button>
+      <div id="age" class="muted">No data yet</div>
+    </div>
+  </header>
+
+  <section class="two">
+    <div class="card">
+      <h2>Tilt angle</h2>
+      <div><span id="tilt" class="big">--</span> <span class="muted">deg</span></div>
+      <span id="alert" class="badge muted">WAITING</span>
+      <div class="bar"><div id="fill" class="fill"></div><div class="mark" style="left:27.78%"></div></div>
+      <div class="scale"><span style="left:2%">0&deg;</span><span style="left:27.78%">25&deg;</span><span style="left:50%">45&deg;</span><span style="left:97%">90&deg;</span></div>
+    </div>
+    <div class="card">
+      <h2>Power-budget mode</h2>
+      <div id="mode" class="mid muted">--</div>
+      <div class="muted">LED (GPIO 18): <b id="led">--</b></div>
+      <div class="bar"><div id="duty" class="fill" style="background:var(--accent)"></div></div>
+      <div id="dutyText" class="muted">Publish rate relative to ACTIVE</div>
+    </div>
+  </section>
+
+  <section class="four">
+    <div class="card"><h2>Offline buffer queue</h2><div class="mid"><span id="buf">--</span> <span class="muted">/ 50</span></div><div class="bar"><div id="bufFill" class="fill" style="background:var(--warn)"></div></div></div>
+    <div class="card"><h2>Buffered packets flushed</h2><div id="flushed" class="mid">0</div><div class="muted">since this page opened</div></div>
+    <div class="card"><h2>ESP32 free heap</h2><div id="heap" class="mid">--</div><div class="muted">KiB</div></div>
+    <div class="card"><h2>Uptime at sample</h2><div id="uptime" class="mid">--</div><div class="muted">h:mm:ss</div></div>
+  </section>
+
+  <section class="card">
+    <h2>Telemetry log (last 15)</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Received</th><th>Source</th><th>ts_ms</th><th>Tilt</th><th>Mode</th><th>LED</th><th>Queue</th><th>Buffered</th></tr></thead>
+        <tbody id="log"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script src="https://unpkg.com/mqtt@5.10.4/dist/mqtt.min.js"></script>
+<script>
+const URL_WSS = 'wss://broker.hivemq.com:8884/mqtt';
+const TOPIC = 'adwaithworks/esp32/task04/telemetry';
+const $ = id => document.getElementById(id);
+let flushedCount = 0, lastRx = 0, lastSource = '', demoStep = 0;
+
+function setStatus(connected) {
+  $('status').textContent = connected ? 'CONNECTED' : 'DISCONNECTED';
+  $('status').className = 'pill ' + (connected ? 'ok' : 'bad');
+}
+
+// The topic is public, so reject anything that is not a well-formed packet.
+function valid(p) {
+  return p && ['ts_ms','uptime_s','free_heap','tilt_deg','buf_count'].every(k => Number.isFinite(p[k]))
+    && ['ON','OFF'].includes(p.led) && ['ACTIVE','ECO_BUDGET'].includes(p.power_mode)
+    && typeof p.buffered === 'boolean';
+}
+
+function hms(s) {
+  const pad = n => String(n).padStart(2, '0');
+  return Math.floor(s / 3600) + ':' + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60);
+}
+
+function show(p, source) {
+  // A buffered packet is history; it is logged and counted, and the panels
+  // show it too so the flush is visible (the age line says it is old data).
+  lastRx = Date.now();
+  lastSource = source + (p.buffered ? ', replaying buffered history' : '');
+  const alert = Math.abs(p.tilt_deg) >= 25;
+  const active = p.power_mode === 'ACTIVE';
+
+  $('tilt').textContent = p.tilt_deg.toFixed(1);
+  $('alert').textContent = alert ? 'TILT ALERT (≥ 25°)' : 'SAFE';
+  $('alert').className = 'badge ' + (alert ? 'bad' : 'ok');
+  $('fill').style.width = Math.min(Math.abs(p.tilt_deg) / 90 * 100, 100) + '%';
+  $('fill').style.background = alert ? 'var(--bad)' : 'var(--ok)';
+
+  $('mode').textContent = active ? 'ACTIVE (High-Rate)' : 'ECO_BUDGET (Low-Duty Radio)';
+  $('mode').className = 'mid ' + (active ? 'warn' : 'ok');
+  $('led').textContent = p.led;
+  $('duty').style.width = active ? '100%' : '20%';
+  $('dutyText').textContent = active
+    ? '5 publishes/s. Full telemetry rate, no saving.'
+    : '1 publish/s: 20% of ACTIVE, 80% fewer messages (not a measured current saving).';
+
+  $('buf').textContent = p.buf_count;
+  $('bufFill').style.width = Math.min(p.buf_count / 50 * 100, 100) + '%';
+  if (p.buffered) $('flushed').textContent = ++flushedCount;
+  $('heap').textContent = (p.free_heap / 1024).toFixed(1);
+  $('uptime').textContent = hms(Math.floor(p.uptime_s));
+
+  const row = document.createElement('tr');
+  if (p.buffered) row.classList.add('flushed');
+  if (source === 'DEMO') row.classList.add('demo');
+  [new Date().toLocaleTimeString(), source, p.ts_ms, p.tilt_deg.toFixed(1) + '°',
+   p.power_mode, p.led, p.buf_count, p.buffered ? 'YES' : 'no'].forEach(v => {
+    const cell = document.createElement('td');
+    cell.textContent = v;
+    row.appendChild(cell);
+  });
+  $('log').prepend(row);
+  while ($('log').children.length > 15) $('log').lastChild.remove();
+}
+
+// Cycles: stable -> tilt alert -> flushed backlog packet
+$('demo').addEventListener('click', () => {
+  const kind = demoStep++ % 3;
+  const ts = Math.floor(performance.now()) + 5000;
+  const tilt = [4, 38, 12][kind] + Math.random() * 6;
+  show({
+    ts_ms: ts, uptime_s: Math.floor(ts / 1000),
+    free_heap: 244000 + Math.floor(Math.random() * 3000),
+    tilt_deg: Math.round(tilt * 10) / 10,
+    led: kind === 0 ? 'OFF' : 'ON',
+    power_mode: kind === 0 ? 'ECO_BUDGET' : 'ACTIVE',
+    buf_count: kind === 2 ? 17 : 0,
+    buffered: kind === 2
+  }, 'DEMO');
+});
+
+setInterval(() => {
+  if (!lastRx) return;
+  const s = Math.round((Date.now() - lastRx) / 1000);
+  $('age').textContent = 'Last packet ' + s + ' s ago (' + lastSource + ')' + (s > 5 ? ' - STALE' : '');
+}, 500);
+
+if (window.mqtt) {
+  const client = mqtt.connect(URL_WSS, {
+    clientId: 'dash-' + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 2000, connectTimeout: 8000
+  });
+  client.on('connect', () => client.subscribe(TOPIC, err => setStatus(!err)));
+  client.on('close', () => setStatus(false));
+  client.on('error', err => console.warn(err.message));
+  client.on('message', (_, bytes) => {
+    try {
+      const p = JSON.parse(bytes.toString());
+      if (valid(p)) show(p, 'LIVE');
+    } catch (e) { /* ignore non-JSON messages */ }
+  });
+} else {
+  $('age').textContent = 'mqtt.js did not load (check internet). Demo button still works.';
+}
+</script>
+</body>
+</html>
+```[cite: 5]
