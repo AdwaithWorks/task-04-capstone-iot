@@ -313,4 +313,4 @@ void loop() {
     Serial.printf("[buf] full: %lu oldest records overwritten\n", (unsigned long)dropped);
   }
 }
-```[cite: 10]
+
